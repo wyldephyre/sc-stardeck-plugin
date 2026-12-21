@@ -102,7 +102,6 @@ pub fn run_selected(out_dir: &Path, with_profiles: bool) -> Result<()> {
         println!("wrote {}", path.display());
     }
 
-    let bundle = plugin_dir();
     if with_profiles {
         for (path, entries) in &archives {
             pack(&out_dir.join(path), entries).with_context(|| format!("packing {path}"))?;
@@ -122,10 +121,20 @@ pub fn run_selected(out_dir: &Path, with_profiles: bool) -> Result<()> {
         );
     }
 
-    check_art(&bundle)?;
-    check_layouts(&bundle)?;
-    check_annunciator_art(&bundle)?;
-    check_action_art(&bundle)
+    // Snapshot tests generate tables into a temp dir that has no art. A real bundle
+    // generate, including `--out` of a copied plugin folder, is checked in place.
+    if with_profiles {
+        let bundle = if out_dir == plugin_dir() || out_dir.join("imgs/plugin.png").is_file() {
+            out_dir
+        } else {
+            return Ok(());
+        };
+        check_art(bundle)?;
+        check_layouts(bundle)?;
+        check_annunciator_art(bundle)?;
+        check_action_art(bundle)?;
+    }
+    Ok(())
 }
 
 fn pack(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {

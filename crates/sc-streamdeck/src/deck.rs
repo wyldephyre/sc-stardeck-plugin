@@ -338,6 +338,7 @@ impl Plugin {
             }
 
             if self.game.take_restarted() {
+                self.drop_press_state();
                 status_rx = self.game.status_receiver();
                 actions_rx = self.game.actions_receiver();
                 self.frames = self.game.frame_receiver();
@@ -935,6 +936,14 @@ impl Plugin {
         }
     }
 
+    /// Drops in-flight presses when the game task is replaced, so a hold cannot fire on the new link.
+    fn drop_press_state(&mut self) {
+        self.triggers.cancel_all(&self.deck, &self.outbox);
+        self.charging.clear();
+        self.paging.clear();
+        self.dial_downs.clear();
+    }
+
     fn on_will_disappear(&mut self, context: &str) {
         self.triggers.forget(context);
         self.charging.remove(context);
@@ -1215,14 +1224,18 @@ impl Plugin {
         }
     }
 
-    fn on_key_down(&mut self, action_uuid: &str, context: &str, payload_settings: Settings) {
+    fn on_key_down(&mut self, action_uuid: &str, context: &str, _payload_settings: Settings) {
+        // A press with no live key must not reach the game: `willAppear` is what registers it.
+        let Some(known) = self.keys.get(context) else {
+            self.deck.logger().warn(format!(
+                "keyDown for {action_uuid} on unknown context {context}"
+            ));
+            return;
+        };
         // Prefer the registry's copy: `keyDown`'s payload shape is unverified.
-        let known = self.keys.get(context);
-        let kind = known.map_or_else(
-            || ActionKind::from_uuid(action_uuid),
-            |key| key.kind.clone(),
-        );
-        let settings = known.map_or(&payload_settings, |key| &key.settings);
+        let kind = known.kind.clone();
+        let settings = known.settings.clone();
+        let settings = &settings;
 
         let effect = PressEffect::from_settings(settings);
         self.triggers

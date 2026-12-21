@@ -374,6 +374,14 @@ impl TriggerDispatcher {
         self.holds.lock().remove(context).is_some()
     }
 
+    /// Drops every armed hold without firing. Used when the game task is replaced.
+    pub fn cancel_all(&self, deck: &DeckHandle, outbox: &Outbox) {
+        let contexts: Vec<String> = self.holds.lock().keys().cloned().collect();
+        for context in contexts {
+            self.release(deck, outbox, &context);
+        }
+    }
+
     /// Advances every armed hold; called once per render tick, which is the hold's only clock.
     pub fn tick_holds(
         self: &Arc<Self>,

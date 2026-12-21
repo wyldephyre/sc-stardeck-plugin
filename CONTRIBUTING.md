@@ -34,6 +34,9 @@ Do not submit:
 
 - Keep each pull request to one change.
 - Describe what the change does and how you tested it.
+- On a fresh clone, generate the bundle first: `cargo xtask generate || true`, then
+  `placeholder-art`, `brand-art`, `ann-art`, `asset-art`, and `cargo xtask generate` again.
+  See the README.
 - Run `cargo xtask generate`, `cargo test --workspace`, `cargo fmt --check` and
   `cargo clippy --workspace --all-targets` before you submit. See the README.
 - Do not edit generated files. Change the source tables and run `cargo xtask generate`.

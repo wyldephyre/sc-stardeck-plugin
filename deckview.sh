@@ -11,7 +11,15 @@
 # another terminal and it restarts the plugin.
 set -euo pipefail
 cd "$(dirname "$0")"
-[[ -f com.cloudimperiumgames.stardeck.sdPlugin/manifest.json ]] || cargo xtask generate
+bundle=com.cloudimperiumgames.stardeck.sdPlugin
+if [[ ! -f $bundle/manifest.json || ! -f $bundle/imgs/key/trigger-0.png ]]; then
+  cargo xtask generate || true
+  cargo xtask placeholder-art
+  cargo xtask brand-art
+  cargo xtask ann-art
+  cargo xtask asset-art
+  cargo xtask generate
+fi
 cargo build --release -p sc-streamdeck
 cargo build --manifest-path deckview/Cargo.toml
 exec deckview/target/debug/deckview --plugin "$PWD/target/release/sc-streamdeck" "$@"

@@ -66,11 +66,9 @@ fn build_binary() -> Result<()> {
             "sc-streamdeck",
         ])
         .current_dir(crate::root());
-    for flag in remapped_paths() {
-        command
-            .arg("--config")
-            .arg(format!("target.{TARGET}.rustflags=[{flag:?}]"));
-    }
+    // One `--config` so Cargo keeps `.cargo/config.toml`'s `+crt-static` and every remap.
+    // Separate `--config` entries replace the array instead of appending to it.
+    command.arg("--config").arg(windows_rustflags_config());
     let status = command.status().context(
         "running cargo to build the plugin binary (cargo-xwin is needed outside Windows)",
     )?;
@@ -81,7 +79,7 @@ fn build_binary() -> Result<()> {
 }
 
 /// `--remap-path-prefix` flags that keep build-machine paths (the home folder with its user name,
-/// the checkout) out of the shipped binary. `publish/check-export.sh` fails a binary that has them.
+/// the checkout) out of the shipped binary.
 fn remapped_paths() -> Vec<String> {
     let mut flags = Vec::new();
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
@@ -95,6 +93,19 @@ fn remapped_paths() -> Vec<String> {
         crate::root().display()
     ));
     flags
+}
+
+/// The Windows plugin links the C runtime statically and remaps build paths. Both have to
+/// land in one rustflags array, or a later `--config` drops the earlier flags.
+fn windows_rustflags_config() -> String {
+    let mut flags = vec!["-C".to_owned(), "target-feature=+crt-static".to_owned()];
+    flags.extend(remapped_paths());
+    let encoded = flags
+        .iter()
+        .map(|flag| format!("{flag:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("target.{TARGET}.rustflags=[{encoded}]")
 }
 
 fn build_number() -> Result<u64> {
@@ -163,6 +174,28 @@ fn stamp(manifest: &Path, version: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_rustflags_keep_crt_static_and_every_remap() {
+        let config = windows_rustflags_config();
+        assert!(
+            config.contains("target-feature=+crt-static"),
+            "the shipped plugin must not depend on VCRUNTIME140.dll: {config}"
+        );
+        assert!(
+            config.contains("--remap-path-prefix="),
+            "build paths must be remapped: {config}"
+        );
+        assert!(
+            config.contains("/stardeck"),
+            "the checkout path must be remapped: {config}"
+        );
+        assert_eq!(
+            config.matches("target-feature=+crt-static").count(),
+            1,
+            "{config}"
+        );
+    }
 
     #[test]
     fn build_numbers_count_up_and_fit_a_version_component() {
