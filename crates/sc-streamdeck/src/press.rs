@@ -310,6 +310,13 @@ mod tests {
                 .modifiers,
             [Stroke::Scan(0x38)]
         );
+        assert_eq!(
+            Shortcut::parse("+").expect("bare plus").key,
+            Stroke::Scan(0x0d)
+        );
+        let ctrl_plus = Shortcut::parse("Ctrl++").expect("Ctrl and plus");
+        assert_eq!(ctrl_plus.modifiers, [Stroke::Scan(0x1d)]);
+        assert_eq!(ctrl_plus.key, Stroke::Scan(0x0d));
     }
 
     #[test]

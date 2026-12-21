@@ -523,7 +523,8 @@ mod tests {
     #[test]
     fn every_game_icon_is_in_the_bundle() {
         let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../com.cloudimperiumgames.stardeck.sdPlugin");
+            .join("../..")
+            .join(crate::BUNDLE_DIR);
         for icon in ICONS {
             assert!(bundle.join(icon).is_file(), "{icon} is not in the bundle");
         }

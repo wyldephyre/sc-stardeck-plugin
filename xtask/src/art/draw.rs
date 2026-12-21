@@ -651,7 +651,11 @@ fn arc_clip(a: i32, b: i32, mut al: f32, mut ar: f32) -> Option<Box<Clip>> {
                 Box::new(Clip::And(Clip::plane(0.0, side(ar), 0.0), rc)),
             ))
         } else {
-            let side = if ar < 180.0 || ar > 540.0 { 1.0 } else { -1.0 };
+            let side = if !(180.0..=540.0).contains(&ar) {
+                1.0
+            } else {
+                -1.0
+            };
             combine(combine(lc, rc), Clip::plane(0.0, side, 0.0))
         },
     )

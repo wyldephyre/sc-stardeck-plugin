@@ -191,8 +191,9 @@ pub struct GameTask {
 }
 
 impl GameTask {
-    /// Skips the backoff and redials now; during a live session, redials as soon as it ends.
-    /// It has no effect after [`ConnectionStatus::Unauthenticated`]: spawn a new task instead.
+    /// Ends a live session if one is open, then redials immediately. During backoff, skips
+    /// the wait. It has no effect after [`ConnectionStatus::Unauthenticated`]: spawn a new
+    /// task instead.
     pub fn reconnect_now(&self) {
         self.reconnect.notify_one();
     }
@@ -252,6 +253,7 @@ async fn run(dial: Dial, senders: Senders, reconnect: Arc<Notify>) {
         fast_until,
     } = dial;
     let mut attempt: u32 = 0;
+    let mut skip_backoff = false;
     if after_rejection {
         tokio::time::sleep(AUTH_RETRY_GAP).await;
     }
@@ -262,7 +264,15 @@ async fn run(dial: Dial, senders: Senders, reconnect: Arc<Notify>) {
         let started = Instant::now();
         let outcome = {
             let _published = PublishedSession(&senders);
-            session(&addr, passphrase.as_ref(), &senders).await
+            tokio::select! {
+                biased;
+                () = reconnect.notified() => {
+                    skip_backoff = true;
+                    tracing::info!(addr, "reconnect requested; ending the current attempt");
+                    Ok(())
+                }
+                outcome = session(&addr, passphrase.as_ref(), &senders) => outcome,
+            }
         };
 
         match outcome {
@@ -290,6 +300,12 @@ async fn run(dial: Dial, senders: Senders, reconnect: Arc<Notify>) {
 
         if started.elapsed() >= MIN_SESSION_FOR_BACKOFF_RESET {
             attempt = 0;
+        }
+
+        if skip_backoff {
+            skip_backoff = false;
+            attempt = 0;
+            continue;
         }
 
         let delay = retry_delay(attempt, tokio::time::Instant::now(), fast_until);
@@ -386,6 +402,7 @@ fn is_decode_error(status: &tonic::Status) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_telemetry_proto::v1::game_event::GameEventType;
     use tonic::{Code, Status};
 
     #[test]
@@ -431,5 +448,39 @@ mod tests {
             *tx.borrow(),
             ConnectionStatus::Disconnected { last_error: None }
         );
+    }
+
+    fn event_frame(kinds: &[GameEventType]) -> TelemetryStreamResponse {
+        TelemetryStreamResponse {
+            events: Some(sc_telemetry_proto::v1::EventsFrame {
+                events: kinds
+                    .iter()
+                    .map(|kind| sc_telemetry_proto::v1::GameEvent {
+                        r#type: *kind as i32,
+                    })
+                    .collect(),
+            }),
+            ..TelemetryStreamResponse::default()
+        }
+    }
+
+    #[test]
+    fn life_events_count_deaths_and_respawns_and_ignore_the_rest() {
+        let mut life = LifeEvents::default();
+        assert!(!life.absorb(&TelemetryStreamResponse::default()));
+        assert!(!life.absorb(&event_frame(&[GameEventType::ActorEnterSeat])));
+        assert_eq!(life, LifeEvents::default());
+
+        assert!(life.absorb(&event_frame(&[
+            GameEventType::ActorDead,
+            GameEventType::ActorDowned,
+            GameEventType::ActorRespawn,
+        ])));
+        assert_eq!(life.seq, 2);
+        assert_eq!(life.last, Some(LifeEvent::Revived));
+
+        assert!(life.absorb(&event_frame(&[GameEventType::ActorSpawn])));
+        assert_eq!(life.seq, 3);
+        assert_eq!(life.last, Some(LifeEvent::Revived));
     }
 }

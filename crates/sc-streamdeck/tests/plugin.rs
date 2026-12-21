@@ -371,6 +371,78 @@ async fn a_trigger_press_before_the_game_is_up_shows_inop_and_then_its_own_face(
 }
 
 #[tokio::test]
+async fn a_key_down_before_will_appear_does_not_reach_the_game() {
+    let game = game().await;
+    let mut app = FakeApp::start().await;
+    app.send_global_settings(&game.addr().to_string(), "debug")
+        .await;
+
+    app.key_down(TRIGGER, KEY, json!({ "action_name": "v_lights" }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        game.counters().trigger_calls.is_empty(),
+        "an unregistered key must not fire a game action"
+    );
+
+    let settings = json!({ "action_name": "v_lights", "press_effect": "check" });
+    app.will_appear(TRIGGER, KEY, settings.clone()).await;
+    game.wait_for_list_actions_calls(1, Duration::from_secs(5))
+        .await;
+    app.key_down(TRIGGER, KEY, settings).await;
+    app.wait_for(|command| command["event"] == "showOk").await;
+    assert_eq!(game.counters().trigger_calls, vec!["v_lights".to_owned()]);
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_key_up_without_a_key_down_sends_nothing() {
+    let game = game().await;
+    let mut app = FakeApp::start().await;
+    app.send_global_settings(&game.addr().to_string(), "debug")
+        .await;
+    app.will_appear(TRIGGER, KEY, json!({ "action_name": "v_lights" }))
+        .await;
+    game.wait_for_list_actions_calls(1, Duration::from_secs(5))
+        .await;
+
+    app.key_up(TRIGGER, KEY, json!({ "action_name": "v_lights" }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(game.counters().trigger_calls.is_empty());
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_status_key_reconnects_a_hung_stream() {
+    let game = MockServer::builder()
+        .actions([("v_lights", "lights_controller")])
+        .frames(sc_telemetry_mock::sample_frames(1))
+        .interval(Duration::from_millis(5))
+        .hang()
+        .start()
+        .await;
+    let mut app = FakeApp::start().await;
+    app.send_global_settings(&game.addr().to_string(), "debug")
+        .await;
+    app.will_appear(STATUS, KEY, json!({ "press_kind": "reconnect" }))
+        .await;
+    game.wait_for_stream_opens(1, Duration::from_secs(5)).await;
+
+    app.key_down(STATUS, KEY, json!({ "press_kind": "reconnect" }))
+        .await;
+    app.wait_for(|command| {
+        log_line(command).is_some_and(|line| line.contains("game key pressed; reconnecting now"))
+    })
+    .await;
+    game.wait_for_stream_opens(2, Duration::from_secs(3)).await;
+
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn keys_are_registered_and_torn_down() {
     let mut app = FakeApp::start().await;
     app.send_global_settings("127.0.0.1:1", "debug").await;

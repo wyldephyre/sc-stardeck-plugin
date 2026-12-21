@@ -54,6 +54,14 @@ impl ContractLatch {
             return self.clear();
         };
         let revision = contract.revision;
+        // A late frame from an older revision must not rewind a newer announcement.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|kept| revision < kept.revision)
+        {
+            return false;
+        }
         match (&mut self.current, &contract.details) {
             (Some(kept), Some(details)) if kept.details_revision == revision => {
                 if kept.details.as_deref() == Some(details) && kept.revision == revision {
@@ -174,5 +182,23 @@ mod tests {
         let mut latch = ContractLatch::default();
         latch.absorb(&frame(Some((3, Some("Cargo Haul")))));
         assert!(!latch.absorb(&frame(Some((3, Some("Cargo Haul"))))));
+    }
+
+    #[test]
+    fn a_late_older_revision_does_not_rewind_the_latch() {
+        let mut latch = ContractLatch::default();
+        latch.absorb(&frame(Some((3, Some("Cargo Haul")))));
+        assert!(latch.absorb(&frame(Some((4, None)))));
+        assert!(
+            !latch.absorb(&frame(Some((3, Some("Cargo Haul"))))),
+            "details for the previous revision arrived late"
+        );
+        let kept = latch.current().expect("tracked");
+        assert_eq!(kept.revision, 4);
+        assert!(kept.pending());
+        assert_eq!(title(&latch), Some("Cargo Haul"));
+
+        assert!(!latch.absorb(&frame(Some((3, None)))));
+        assert_eq!(latch.current().expect("tracked").revision, 4);
     }
 }

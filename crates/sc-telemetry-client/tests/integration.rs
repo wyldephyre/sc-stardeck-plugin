@@ -12,7 +12,10 @@ use sc_telemetry_client::{
 use sc_telemetry_mock::{
     sample_frame_heart_rate, sample_frames, AfterFrames, ListActions, MockServer,
 };
-use sc_telemetry_proto::v1::{TelemetryStreamResponse, TriggerGameActionStatus};
+use sc_telemetry_proto::v1::{
+    game_event::GameEventType, ActorContract, ActorFrame, ActorState, ContractDetails, EventsFrame,
+    GameEvent, TelemetryStreamResponse, TriggerGameActionStatus,
+};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 struct TaskGuard(GameTask);
@@ -443,6 +446,36 @@ async fn aborting_the_task_withdraws_the_channel() {
 }
 
 #[tokio::test]
+async fn reconnect_now_ends_a_hung_live_session() {
+    let mock = MockServer::builder()
+        .frames(sample_frames(1))
+        .interval(Duration::from_millis(5))
+        .hang()
+        .actions([("v_lights", "lights_controller")])
+        .start()
+        .await;
+
+    let (senders, mut receivers) = stream::channels();
+    let task = TaskGuard(stream::spawn(dial(&mock, None), senders));
+    wait_for_status(
+        &mut receivers.status,
+        &ConnectionStatus::Connected,
+        Duration::from_secs(5),
+    )
+    .await;
+    mock.wait_for_stream_opens(1, Duration::from_secs(5)).await;
+
+    task.0.reconnect_now();
+    mock.wait_for_stream_opens(2, Duration::from_secs(3)).await;
+    wait_for_status(
+        &mut receivers.status,
+        &ConnectionStatus::Connected,
+        Duration::from_secs(5),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn reconnect_now_short_circuits_the_backoff_sleep() {
     let mock = MockServer::builder()
         .fail_list_actions(tonic::Code::Unimplemented, "some other listener")
@@ -817,6 +850,184 @@ async fn a_regenerated_passphrase_ends_the_open_stream_as_unauthenticated() {
         Duration::from_secs(5),
     )
     .await;
+}
+
+fn life_frame(kind: GameEventType) -> TelemetryStreamResponse {
+    TelemetryStreamResponse {
+        events: Some(EventsFrame {
+            events: vec![GameEvent {
+                r#type: kind as i32,
+            }],
+        }),
+        ..TelemetryStreamResponse::default()
+    }
+}
+
+fn contract_frame(revision: u32, title: Option<&str>) -> TelemetryStreamResponse {
+    TelemetryStreamResponse {
+        actor: Some(ActorFrame {
+            state: Some(ActorState {
+                tracked_contract: Some(ActorContract {
+                    revision,
+                    details: title.map(|title| ContractDetails {
+                        title: title.to_owned(),
+                        ..ContractDetails::default()
+                    }),
+                }),
+                ..ActorState::default()
+            }),
+            ..ActorFrame::default()
+        }),
+        ..TelemetryStreamResponse::default()
+    }
+}
+
+#[tokio::test]
+async fn life_events_are_counted_from_the_stream() {
+    let mock = MockServer::builder()
+        .frames([
+            life_frame(GameEventType::ActorDead),
+            life_frame(GameEventType::ActorRespawn),
+        ])
+        .interval(Duration::from_millis(10))
+        .hang()
+        .start()
+        .await;
+
+    let (senders, mut receivers) = stream::channels();
+    let _task = TaskGuard(stream::spawn(dial(&mock, None), senders));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let life = *receivers.life.borrow_and_update();
+            if life.seq >= 2 {
+                assert_eq!(life.last, Some(sc_telemetry_client::LifeEvent::Revived));
+                return;
+            }
+            receivers
+                .life
+                .changed()
+                .await
+                .expect("life watch stays open");
+        }
+    })
+    .await
+    .expect("death then respawn within 5s");
+}
+
+#[tokio::test]
+async fn a_late_contract_revision_does_not_rewind_the_watch() {
+    let mock = MockServer::builder()
+        .frames([
+            contract_frame(3, Some("Cargo Haul")),
+            contract_frame(4, None),
+            contract_frame(3, Some("Cargo Haul")),
+        ])
+        .interval(Duration::from_millis(20))
+        .hang()
+        .start()
+        .await;
+
+    let (senders, mut receivers) = stream::channels();
+    let _task = TaskGuard(stream::spawn(dial(&mock, None), senders));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if receivers
+                .contract
+                .borrow_and_update()
+                .current()
+                .is_some_and(|kept| kept.revision == 4)
+            {
+                return;
+            }
+            receivers
+                .contract
+                .changed()
+                .await
+                .expect("contract watch stays open");
+        }
+    })
+    .await
+    .expect("revision 4 within 5s");
+
+    mock.wait_for_frames_sent(3, Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let kept = receivers.contract.borrow();
+    let kept = kept.current().expect("still tracking");
+    assert_eq!(kept.revision, 4, "a late revision 3 must not rewind");
+    assert!(kept.pending());
+}
+
+#[tokio::test]
+async fn the_tracked_contract_is_cleared_when_the_session_ends() {
+    let mock = MockServer::builder()
+        .frames([contract_frame(3, Some("Cargo Haul"))])
+        .interval(Duration::from_millis(10))
+        .hang()
+        .start()
+        .await;
+
+    let (senders, mut receivers) = stream::channels();
+    let task = TaskGuard(stream::spawn(dial(&mock, None), senders));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if receivers.contract.borrow_and_update().current().is_some() {
+                return;
+            }
+            receivers
+                .contract
+                .changed()
+                .await
+                .expect("contract watch stays open");
+        }
+    })
+    .await
+    .expect("contract published within 5s");
+
+    task.0.abort();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if receivers.contract.borrow_and_update().current().is_none() {
+                return;
+            }
+            receivers
+                .contract
+                .changed()
+                .await
+                .expect("contract watch stays open");
+        }
+    })
+    .await
+    .expect("aborting withdraws the contract within 5s");
+}
+
+#[tokio::test]
+async fn a_session_that_stays_up_resets_the_backoff() {
+    let mock = MockServer::builder()
+        .frames(sample_frames(12))
+        .interval(Duration::from_millis(100))
+        .abort()
+        .fail_list_actions_after(1, [("v_lights", "lights_controller")])
+        .start()
+        .await;
+
+    let (_frame_rx, _status_rx, _channel_rx, _task) = spawn_against(&mock);
+    let calls = mock
+        .wait_for_list_actions_calls(3, Duration::from_secs(15))
+        .await;
+
+    let after_long_session = calls[1].duration_since(calls[0]);
+    let after_failed_retry = calls[2].duration_since(calls[1]);
+    assert!(
+        (Duration::from_millis(1800)..Duration::from_millis(2800)).contains(&after_long_session),
+        "a session longer than 1 s should reset backoff to ~1 s after ~1.2 s of frames, waited {after_long_session:?}"
+    );
+    assert!(
+        (Duration::from_millis(1550)..Duration::from_millis(2900)).contains(&after_failed_retry),
+        "the next failed retry should climb to the ~2 s rung, waited {after_failed_retry:?}"
+    );
 }
 
 #[tokio::test]
